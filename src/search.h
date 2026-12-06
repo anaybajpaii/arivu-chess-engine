@@ -15,6 +15,7 @@ struct SearchLimits {
     int max_depth = MAX_DEPTH;
     long long soft_ms = 0;
     long long hard_ms = 0;
+    bool null_move = true;
 };
 
 struct SearchResult {

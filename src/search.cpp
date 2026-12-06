@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <ostream>
 #include <string>
 #include <utility>
@@ -21,6 +22,12 @@ constexpr int CAPTURE_BASE = 10000;
 constexpr int QUEEN_PROMOTION_BASE = 20000;
 constexpr int PREVIOUS_BEST_BONUS = 1000000;
 constexpr int TT_MOVE_BONUS = 2000000;
+constexpr int FIRST_KILLER_SCORE = 9000;
+constexpr int SECOND_KILLER_SCORE = 8900;
+constexpr int HISTORY_LIMIT = 8000;
+constexpr int HISTORY_BONUS_CAP = 1600;
+constexpr int NULL_MOVE_MIN_DEPTH = 3;
+constexpr int NULL_MOVE_DEEP_DEPTH = 6;
 
 using ScoreList = std::array<int, 256>;
 
@@ -32,6 +39,12 @@ std::string score_string(int score) {
 
 bool is_noisy(Move m) {
     return m.is_capture() || (m.is_promotion() && m.promotion_type() == QUEEN);
+}
+
+bool has_non_pawn_material(const Board& b, Color side) {
+    Bitboard pieces = b.pieces[make_piece(side, KNIGHT)] | b.pieces[make_piece(side, BISHOP)] |
+                      b.pieces[make_piece(side, ROOK)] | b.pieces[make_piece(side, QUEEN)];
+    return pieces != 0;
 }
 
 int order_score(const Board& b, Move m) {
@@ -95,7 +108,10 @@ private:
     }
 
     bool is_repetition() const;
-    int negamax(int depth, int alpha, int beta, int ply);
+    void order_moves(const MoveList& list, ScoreList& scores, Move tt_move, int ply) const;
+    void update_history(Move m, int bonus);
+    void reward_cutoff(const MoveList& list, int tried, int depth, int ply);
+    int negamax(int depth, int alpha, int beta, int ply, bool allow_null);
     int quiescence(int alpha, int beta, int ply);
 
     Board& board_;
@@ -103,6 +119,8 @@ private:
     Clock::time_point start_;
     std::vector<std::uint64_t> path_;
     TranspositionTable* tt_;
+    std::array<std::array<Move, 2>, MAX_PLY + 2> killers_{};
+    std::array<std::array<std::array<int, 64>, 64>, COLOR_NB> history_{};
     std::uint64_t nodes_ = 0;
     bool stopped_ = false;
     bool can_stop_ = false;
@@ -170,7 +188,47 @@ bool Searcher::is_repetition() const {
     return false;
 }
 
-int Searcher::negamax(int depth, int alpha, int beta, int ply) {
+void Searcher::order_moves(const MoveList& list, ScoreList& scores, Move tt_move, int ply) const {
+    int side = board_.side_to_move;
+    for (int i = 0; i < list.count; ++i) {
+        Move m = list.moves[i];
+        int score = order_score(board_, m);
+        if (!is_noisy(m)) {
+            if (m == killers_[ply][0]) {
+                score = FIRST_KILLER_SCORE;
+            } else if (m == killers_[ply][1]) {
+                score = SECOND_KILLER_SCORE;
+            } else {
+                score = history_[side][m.from()][m.to()];
+            }
+        }
+        if (tt_move.data != 0 && m == tt_move) score += TT_MOVE_BONUS;
+        scores[i] = score;
+    }
+}
+
+void Searcher::update_history(Move m, int bonus) {
+    int& entry = history_[board_.side_to_move][m.from()][m.to()];
+    entry += bonus - entry * std::abs(bonus) / HISTORY_LIMIT;
+}
+
+void Searcher::reward_cutoff(const MoveList& list, int tried, int depth, int ply) {
+    Move cutoff = list.moves[tried];
+    if (is_noisy(cutoff)) return;
+
+    if (!(killers_[ply][0] == cutoff)) {
+        killers_[ply][1] = killers_[ply][0];
+        killers_[ply][0] = cutoff;
+    }
+
+    int bonus = std::min(depth * depth, HISTORY_BONUS_CAP);
+    update_history(cutoff, bonus);
+    for (int i = 0; i < tried; ++i) {
+        if (!is_noisy(list.moves[i])) update_history(list.moves[i], -bonus);
+    }
+}
+
+int Searcher::negamax(int depth, int alpha, int beta, int ply, bool allow_null) {
     if (ply > 0 && is_repetition()) return 0;
     if (depth <= 0) return quiescence(alpha, beta, ply);
 
@@ -178,9 +236,12 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply) {
     if ((nodes_ & TIME_CHECK_MASK) == 0) check_time();
     if (stopped_) return 0;
 
+    Color us = board_.side_to_move;
+    bool checked = in_check(board_, us);
+
     MoveList list;
     generate_legal(board_, list);
-    if (list.count == 0) return in_check(board_, board_.side_to_move) ? -MATE_SCORE + ply : 0;
+    if (list.count == 0) return checked ? -MATE_SCORE + ply : 0;
     if (board_.halfmove_clock >= 100) return 0;
 
     Move tt_move;
@@ -197,15 +258,20 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply) {
         }
     }
 
-    ScoreList scores;
-    score_moves(board_, list, scores);
-    if (tt_move.data != 0) {
-        for (int i = 0; i < list.count; ++i) {
-            if (list.moves[i] == tt_move) scores[i] += TT_MOVE_BONUS;
-        }
+    PathGuard guard(path_, board_.hash);
+
+    if (allow_null && limits_.null_move && ply > 0 && depth >= NULL_MOVE_MIN_DEPTH && !checked &&
+        beta < MATE_THRESHOLD && has_non_pawn_material(board_, us) && evaluate(board_) >= beta) {
+        int reduction = depth >= NULL_MOVE_DEEP_DEPTH ? 3 : 2;
+        Undo null_undo = board_.make_null_move();
+        int null_score = -negamax(depth - 1 - reduction, -beta, -beta + 1, ply + 1, false);
+        board_.unmake_null_move(null_undo);
+        if (stopped_) return 0;
+        if (null_score >= beta) return null_score >= MATE_THRESHOLD ? beta : null_score;
     }
 
-    PathGuard guard(path_, board_.hash);
+    ScoreList scores;
+    order_moves(list, scores, tt_move, ply);
 
     int original_alpha = alpha;
     int best = -INF_SCORE;
@@ -214,7 +280,7 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply) {
         pick_best(list, scores, i);
         Move m = list.moves[i];
         Undo u = board_.make_move(m);
-        int score = -negamax(depth - 1, -beta, -alpha, ply + 1);
+        int score = -negamax(depth - 1, -beta, -alpha, ply + 1, true);
         board_.unmake_move(m, u);
         if (stopped_) return 0;
 
@@ -223,7 +289,10 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply) {
             best_move = m;
             if (score > alpha) alpha = score;
         }
-        if (alpha >= beta) break;
+        if (alpha >= beta) {
+            reward_cutoff(list, i, depth, ply);
+            break;
+        }
     }
 
     if (tt_) {
@@ -257,7 +326,7 @@ SearchResult Searcher::run(std::ostream* info) {
     PathGuard root_guard(path_, board_.hash);
 
     for (int depth = 1; depth <= limits_.max_depth; ++depth) {
-        score_moves(board_, root, root_scores);
+        order_moves(root, root_scores, Move(), 0);
         for (int i = 0; i < root.count; ++i) {
             if (root.moves[i] == result.best) root_scores[i] += PREVIOUS_BEST_BONUS;
         }
@@ -270,7 +339,7 @@ SearchResult Searcher::run(std::ostream* info) {
             pick_best(root, root_scores, i);
             Move m = root.moves[i];
             Undo u = board_.make_move(m);
-            int score = -negamax(depth - 1, -INF_SCORE, -alpha, 1);
+            int score = -negamax(depth - 1, -INF_SCORE, -alpha, 1, true);
             board_.unmake_move(m, u);
             if (stopped_) break;
 

@@ -44,6 +44,8 @@ struct Board {
 
     Undo make_move(Move m);
     void unmake_move(Move m, const Undo& u);
+    Undo make_null_move();
+    void unmake_null_move(const Undo& u);
 
     bool operator==(const Board& other) const = default;
 

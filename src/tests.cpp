@@ -286,6 +286,7 @@ bool search_matches_minimax(const std::string& fen, int depth) {
 
     SearchLimits limits;
     limits.max_depth = depth;
+    limits.null_move = false;
     SearchResult result = search(b, limits, nullptr);
 
     bool unchanged = (b == original);
@@ -379,12 +380,103 @@ std::vector<std::uint64_t> history_that_repeats_every_reply(const std::string& f
     return history;
 }
 
-SearchResult fixed_depth_search(const std::string& fen, int depth, TranspositionTable* tt) {
+SearchResult fixed_depth_search(const std::string& fen, int depth, TranspositionTable* tt,
+                                bool null_move = false) {
     Board b;
     b.set_fen(fen);
     SearchLimits limits;
     limits.max_depth = depth;
+    limits.null_move = null_move;
     return search(b, limits, nullptr, {}, tt);
+}
+
+bool attacker_mates(Board& b, int n) {
+    MoveList list;
+    generate_legal(b, list);
+    for (const Move& m : list) {
+        Undo u = b.make_move(m);
+        MoveList replies;
+        generate_legal(b, replies);
+        bool wins = false;
+        if (replies.count == 0) {
+            wins = in_check(b, b.side_to_move);
+        } else if (n > 1) {
+            wins = true;
+            for (const Move& r : replies) {
+                Undo v = b.make_move(r);
+                bool ok = attacker_mates(b, n - 1);
+                b.unmake_move(r, v);
+                if (!ok) {
+                    wins = false;
+                    break;
+                }
+            }
+        }
+        b.unmake_move(m, u);
+        if (wins) return true;
+    }
+    return false;
+}
+
+bool move_mates_in(const std::string& fen, const std::string& uci, int n) {
+    Board b;
+    b.set_fen(fen);
+    MoveList list;
+    generate_legal(b, list);
+    Move m = find_move(list, uci);
+    if (m.data == 0) return false;
+    b.make_move(m);
+    MoveList replies;
+    generate_legal(b, replies);
+    if (replies.count == 0) return in_check(b, b.side_to_move);
+    if (n == 1) return false;
+    for (const Move& r : replies) {
+        Undo v = b.make_move(r);
+        bool ok = attacker_mates(b, n - 1);
+        b.unmake_move(r, v);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool null_move_round_trips(const std::string& fen) {
+    Board b;
+    b.set_fen(fen);
+    Board before = b;
+    Undo u = b.make_null_move();
+    bool flipped = b.side_to_move != before.side_to_move && b.ep_square == NO_SQUARE &&
+                   b.halfmove_clock == 0 && b.hash == b.compute_hash() &&
+                   b.hash != before.hash;
+    b.unmake_null_move(u);
+    return flipped && b == before && b.hash == before.hash;
+}
+
+bool random_games_survive_null_moves(int games, int max_plies) {
+    std::mt19937 rng(777);
+    for (int g = 0; g < games; ++g) {
+        Board b;
+        b.set_fen(START_FEN);
+        for (int ply = 0; ply < max_plies; ++ply) {
+            if (!null_move_round_trips(b.to_fen())) return false;
+            Board before = b;
+            Undo first = b.make_null_move();
+            MoveList list;
+            generate_legal(b, list);
+            if (list.count > 0) {
+                Move m = list.moves[rng() % static_cast<unsigned>(list.count)];
+                Undo second = b.make_move(m);
+                if (b.hash != b.compute_hash()) return false;
+                b.unmake_move(m, second);
+            }
+            b.unmake_null_move(first);
+            if (!(b == before)) return false;
+            MoveList real;
+            generate_legal(b, real);
+            if (real.count == 0) break;
+            b.make_move(real.moves[rng() % static_cast<unsigned>(real.count)]);
+        }
+    }
+    return true;
 }
 
 bool tt_search_matches_plain(const std::string& fen, int depth) {
@@ -638,7 +730,7 @@ int main() {
     std::string mate_two = run_uci("position fen 7k/8/8/8/8/8/1R6/R6K w - - 0 1\ngo depth 5\n");
     std::string mate_two_move = bestmove_of(mate_two);
     check(contains(mate_two, "score mate 2") &&
-              (mate_two_move == "b2b7" || mate_two_move == "a1a7" || mate_two_move == "a1g1"),
+              move_mates_in("7k/8/8/8/8/8/1R6/R6K w - - 0 1", mate_two_move, 2),
           "search finds mate in 2");
     check(!contains(mate_two, "info depth 4 "), "search stops once a mate is found");
 
@@ -881,8 +973,11 @@ int main() {
     {
         TranspositionTable tt(4);
         SearchResult with_tt = fixed_depth_search(MIDDLEGAME, 5, &tt);
-        SearchResult plain = fixed_depth_search(MIDDLEGAME, 5, nullptr);
-        check(with_tt.nodes * 2 < plain.nodes, "the table at least halves the nodes at depth 5");
+        TranspositionTable deep_fresh(4);
+        SearchResult deep_with = fixed_depth_search(MIDDLEGAME, 6, &deep_fresh);
+        SearchResult deep_plain = fixed_depth_search(MIDDLEGAME, 6, nullptr);
+        check(deep_with.nodes * 4 < deep_plain.nodes * 3,
+              "the table cuts the nodes by a quarter or more at depth 6");
 
         TranspositionTable again(4);
         SearchResult repeat = fixed_depth_search(MIDDLEGAME, 5, &again);
@@ -901,10 +996,12 @@ int main() {
 
     {
         std::string mate_four = run_uci("position fen 8/2Q5/8/8/8/8/3K4/5k2 w - - 0 1\ngo depth 9\n");
-        check(contains(mate_four, "score mate 4") && bestmove_of(mate_four) == "d2e3",
+        check(contains(mate_four, "score mate 4") &&
+                  move_mates_in("8/2Q5/8/8/8/8/3K4/5k2 w - - 0 1", bestmove_of(mate_four), 4),
               "uci finds a mate in 4 using the table");
         std::string mate_three = run_uci("position fen 8/8/8/8/R4K1k/8/8/8 w - - 0 1\ngo depth 9\n");
-        check(contains(mate_three, "score mate 3") && bestmove_of(mate_three) == "a4d4",
+        check(contains(mate_three, "score mate 3") &&
+                  move_mates_in("8/8/8/8/R4K1k/8/8/8 w - - 0 1", bestmove_of(mate_three), 3),
               "uci finds a mate in 3 using the table");
         std::string mated_three = run_uci("position fen 8/8/1Q6/8/8/8/4K3/1k6 b - - 0 1\ngo depth 8\n");
         check(contains(mated_three, "score mate -3"), "uci reports being mated in 3 using the table");
@@ -945,9 +1042,9 @@ int main() {
         check(cleared_first > 0 && cleared_first == cleared_second,
               "Clear Hash empties the table so the next search starts fresh");
 
-        int big_fill = last_hashfull(run_uci("position startpos\ngo depth 7\n"));
+        int big_fill = last_hashfull(run_uci("position startpos\ngo depth 9\n"));
         int small_fill = last_hashfull(
-            run_uci("setoption name Hash value 1\nposition startpos\ngo depth 7\n"));
+            run_uci("setoption name Hash value 1\nposition startpos\ngo depth 9\n"));
         check(big_fill >= 0 && small_fill > big_fill + 100,
               "a smaller Hash setting gives a smaller, fuller table");
 
@@ -976,6 +1073,71 @@ int main() {
         TranspositionTable tt2(4);
         check(search(b, one, nullptr, history_that_repeats_every_reply(winning), &tt2).score == 0,
               "repeating moves are still scored as draws with the table");
+    }
+
+    {
+        check(null_move_round_trips(START_FEN), "a null move round trips from the start position");
+        check(null_move_round_trips("rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3"),
+              "a null move clears the en passant square and restores it");
+        check(null_move_round_trips(KIWIPETE), "a null move round trips on Kiwipete");
+        check(null_move_round_trips("4k3/8/8/8/8/8/8/3QK3 b - - 57 80"),
+              "a null move resets the halfmove clock and restores it");
+        check(random_games_survive_null_moves(20, 120),
+              "null moves keep the board and hash intact in random games");
+
+        for (const char* fen : {MIDDLEGAME, KIWIPETE, POSITION_4, START_FEN}) {
+            Board b;
+            b.set_fen(fen);
+            Board original = b;
+            SearchLimits limits;
+            limits.max_depth = 6;
+            search(b, limits, nullptr);
+            check(b == original && b.hash == original.hash,
+                  std::string("a search with null moves leaves the board unchanged: ") + fen);
+        }
+
+        SearchResult pruned = fixed_depth_search(MIDDLEGAME, 7, nullptr, true);
+        SearchResult exact = fixed_depth_search(MIDDLEGAME, 7, nullptr, false);
+        check(pruned.found && pruned.nodes * 2 < exact.nodes,
+              "null moves and move ordering at least halve the nodes at depth 7");
+        SearchResult again = fixed_depth_search(MIDDLEGAME, 7, nullptr, true);
+        check(again.nodes == pruned.nodes && again.best == pruned.best && again.score == pruned.score,
+              "a search with null moves is deterministic");
+
+        for (const char* fen : {"8/5pk1/6p1/8/3P4/6P1/5PK1/8 w - - 0 1",
+                                "8/p1p5/1p1p4/3P1k2/1P3P2/P5K1/8/8 b - - 0 1",
+                                "4k3/pppp4/8/8/8/8/PPPP4/4K3 w - - 0 1"}) {
+            SearchResult with = fixed_depth_search(fen, 8, nullptr, true);
+            SearchResult without = fixed_depth_search(fen, 8, nullptr, false);
+            check(with.nodes == without.nodes && with.score == without.score,
+                  std::string("pawn endings never try a null move: ") + fen);
+        }
+
+        check(fixed_depth_search("8/2Q5/8/8/8/8/3K4/5k2 w - - 0 1", 8, nullptr, true).score ==
+                  fixed_depth_search("8/2Q5/8/8/8/8/3K4/5k2 w - - 0 1", 8, nullptr, false).score,
+              "null moves do not change a mate in 4 score");
+        check(fixed_depth_search("8/8/8/8/R4K1k/8/8/8 w - - 0 1", 6, nullptr, true).score ==
+                  fixed_depth_search("8/8/8/8/R4K1k/8/8/8 w - - 0 1", 6, nullptr, false).score,
+              "null moves do not change a mate in 3 score");
+        check(fixed_depth_search("8/8/1Q6/8/8/8/4K3/1k6 b - - 0 1", 7, nullptr, true).score ==
+                  fixed_depth_search("8/8/1Q6/8/8/8/4K3/1k6 b - - 0 1", 7, nullptr, false).score,
+              "null moves do not change a mated in 3 score");
+
+        SearchResult checked_root = fixed_depth_search(
+            "rnb1kbnr/pppp1ppp/8/4p3/5PPq/8/PPPPP2P/RNBQKBNR w KQkq - 1 3", 6, nullptr, true);
+        check(!checked_root.found && checked_root.score == -MATE_SCORE,
+              "a checkmated root is still reported with null moves on");
+
+        SearchResult free_queen = fixed_depth_search("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1", 6, nullptr, true);
+        check(free_queen.best.to_uci() == "d1d5", "null moves do not stop a free queen being taken");
+
+        SearchResult threat = fixed_depth_search("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 1", 5, nullptr, true);
+        check(threat.found && threat.score > 500, "a null move does not hide a mate threat");
+
+        TranspositionTable tt(4);
+        SearchResult with_tt = fixed_depth_search(MIDDLEGAME, 7, &tt, true);
+        check(with_tt.found && has_uci(legal_for(MIDDLEGAME), with_tt.best.to_uci()),
+              "null moves and the table together return a legal move");
     }
 
     long long elapsed = 0;

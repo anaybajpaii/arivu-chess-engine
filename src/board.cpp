@@ -152,6 +152,31 @@ void Board::unmake_move(Move m, const Undo& u) {
     hash = u.hash;
 }
 
+Undo Board::make_null_move() {
+    Undo u;
+    u.castling_rights = castling_rights;
+    u.ep_square = ep_square;
+    u.halfmove_clock = halfmove_clock;
+    u.hash = hash;
+
+    if (ep_square != NO_SQUARE) hash ^= zobrist::KEYS.ep_file[file_of(ep_square)];
+    ep_square = NO_SQUARE;
+    hash ^= zobrist::KEYS.side;
+    halfmove_clock = 0;
+    if (side_to_move == BLACK) ++fullmove_number;
+    side_to_move = opposite(side_to_move);
+    return u;
+}
+
+void Board::unmake_null_move(const Undo& u) {
+    side_to_move = opposite(side_to_move);
+    if (side_to_move == BLACK) --fullmove_number;
+    castling_rights = u.castling_rights;
+    ep_square = u.ep_square;
+    halfmove_clock = u.halfmove_clock;
+    hash = u.hash;
+}
+
 bool Board::set_fen(const std::string& fen) {
     clear();
     if (!parse_fen(fen)) {
