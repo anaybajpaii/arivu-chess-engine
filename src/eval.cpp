@@ -58,8 +58,9 @@ const Tables TABLES = [] {
 
 }  // namespace
 
-int evaluate(const Board& b) {
+EvalTerms evaluate_terms(const Board& b) {
     int material[COLOR_NB] = {0, 0};
+    int placement[COLOR_NB] = {0, 0};
     int king_mg[COLOR_NB] = {0, 0};
     int king_eg[COLOR_NB] = {0, 0};
     int phase = 0;
@@ -72,7 +73,8 @@ int evaluate(const Board& b) {
             while (pieces) {
                 Square s = pop_lsb(pieces);
                 Square relative = (color == WHITE) ? s : (s ^ 56);
-                material[c] += PIECE_VALUE[pt] + TABLES.piece[pt][relative];
+                material[c] += PIECE_VALUE[pt];
+                placement[c] += TABLES.piece[pt][relative];
                 if (pt != PAWN) phase += PIECE_VALUE[pt];
             }
         }
@@ -88,11 +90,27 @@ int evaluate(const Board& b) {
 
     phase = std::min(phase, MAX_PHASE);
 
-    int total[COLOR_NB];
+    int king[COLOR_NB];
     for (int c = WHITE; c < COLOR_NB; ++c) {
-        total[c] = material[c] + (king_mg[c] * phase + king_eg[c] * (MAX_PHASE - phase)) / MAX_PHASE;
+        king[c] = (king_mg[c] * phase + king_eg[c] * (MAX_PHASE - phase)) / MAX_PHASE;
     }
 
-    int diff = total[WHITE] - total[BLACK];
-    return b.side_to_move == WHITE ? diff : -diff;
+    int sign = b.side_to_move == WHITE ? 1 : -1;
+    EvalTerms terms;
+    terms.material = sign * (material[WHITE] - material[BLACK]);
+    terms.placement = sign * (placement[WHITE] - placement[BLACK]);
+    terms.king = sign * (king[WHITE] - king[BLACK]);
+    return terms;
+}
+
+int evaluate(const Board& b) { return evaluate_terms(b).total(); }
+
+int piece_value(PieceType type) { return type == KING ? 0 : PIECE_VALUE[type]; }
+
+int placement_value(Piece piece, Square s) {
+    Color color = color_of(piece);
+    Square relative = (color == WHITE) ? s : (s ^ 56);
+    PieceType type = type_of(piece);
+    if (type == KING) return TABLES.king_middlegame[relative];
+    return TABLES.piece[type][relative];
 }

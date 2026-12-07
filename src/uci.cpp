@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "explain.h"
 #include "movegen.h"
 #include "search.h"
 #include "tt.h"
@@ -94,6 +95,26 @@ bool parse_setoption(const std::string& args, std::string& name, std::string& va
     return !name.empty();
 }
 
+bool parse_bool(const std::string& text, bool& value) {
+    if (text == "true") {
+        value = true;
+        return true;
+    }
+    if (text == "false") {
+        value = false;
+        return true;
+    }
+    return false;
+}
+
+void print_explanation(std::ostream& out, const Board& root, const std::vector<std::uint64_t>& history,
+                       const SearchResult& result, const TranspositionTable& tt, int depth) {
+    for (const std::string& line : explain_search(root, history, result, &tt, depth)) {
+        out << "info string explain " << line << "\n";
+    }
+    out << std::flush;
+}
+
 bool parse_hash_size(const std::string& text, std::size_t& megabytes) {
     if (text.empty() || text.size() > 6) return false;
     for (char c : text) {
@@ -161,6 +182,11 @@ void uci_loop(std::istream& in, std::ostream& out) {
     board.set_fen(START_FEN);
     std::vector<std::uint64_t> history;
     TranspositionTable tt(DEFAULT_HASH_MB);
+    bool explain_after_go = false;
+    bool have_result = false;
+    Board last_root;
+    std::vector<std::uint64_t> last_history;
+    SearchResult last_result;
 
     std::string line;
     while (std::getline(in, line)) {
@@ -174,6 +200,7 @@ void uci_loop(std::istream& in, std::ostream& out) {
                 << "option name Hash type spin default " << DEFAULT_HASH_MB << " min "
                 << MIN_HASH_MB << " max " << MAX_HASH_MB << "\n"
                 << "option name Clear Hash type button\n"
+                << "option name Explain type check default false\n"
                 << "uciok\n"
                 << std::flush;
         } else if (command == "isready") {
@@ -182,6 +209,7 @@ void uci_loop(std::istream& in, std::ostream& out) {
             board.set_fen(START_FEN);
             history.clear();
             tt.clear();
+            have_result = false;
         } else if (command == "setoption") {
             std::string rest;
             std::getline(ss, rest);
@@ -198,6 +226,10 @@ void uci_loop(std::istream& in, std::ostream& out) {
                 }
             } else if (name == "Clear Hash") {
                 tt.clear();
+            } else if (name == "Explain") {
+                if (!parse_bool(value, explain_after_go)) {
+                    out << "info string invalid Explain value\n" << std::flush;
+                }
             } else {
                 out << "info string unknown option " << name << "\n" << std::flush;
             }
@@ -211,9 +243,31 @@ void uci_loop(std::istream& in, std::ostream& out) {
             std::string rest;
             std::getline(ss, rest);
             SearchResult result = search(board, parse_go(rest, board.side_to_move), &out, history, &tt);
+            last_root = board;
+            last_history = history;
+            last_result = result;
+            have_result = true;
+            if (explain_after_go) {
+                print_explanation(out, last_root, last_history, last_result, tt, EXPLAIN_DEFAULT_DEPTH);
+            }
             out << "bestmove " << (result.found ? result.best.to_uci() : std::string("0000"))
                 << "\n"
                 << std::flush;
+        } else if (command == "explain") {
+            int depth = EXPLAIN_DEFAULT_DEPTH;
+            std::string token;
+            if (ss >> token) {
+                if (token == "depth" && ss >> depth && depth >= 2 && depth <= EXPLAIN_MAX_DEPTH) {
+                } else {
+                    out << "info string invalid explain command\n" << std::flush;
+                    continue;
+                }
+            }
+            if (!have_result) {
+                out << "info string explain no search has been run yet\n" << std::flush;
+            } else {
+                print_explanation(out, last_root, last_history, last_result, tt, depth);
+            }
         } else if (command == "quit") {
             return;
         }

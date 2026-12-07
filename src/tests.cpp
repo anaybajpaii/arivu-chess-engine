@@ -14,6 +14,7 @@
 #include "bitboard.h"
 #include "board.h"
 #include "eval.h"
+#include "explain.h"
 #include "move.h"
 #include "movegen.h"
 #include "perft.h"
@@ -500,6 +501,71 @@ long long nodes_at_depth(const std::string& output, int depth) {
     std::size_t nodes = output.find(" nodes ", line);
     if (nodes == std::string::npos) return -1;
     return std::stoll(output.substr(nodes + 7));
+}
+
+std::string explain_text(const std::string& fen, int depth, bool* board_unchanged = nullptr) {
+    Board b;
+    b.set_fen(fen);
+    TranspositionTable tt(8);
+    SearchLimits limits;
+    limits.max_depth = depth;
+    SearchResult result = search(b, limits, nullptr, {}, &tt);
+    Board before = b;
+    std::string text;
+    for (const std::string& line : explain_search(b, {}, result, &tt, depth)) text += line + "\n";
+    if (board_unchanged) *board_unchanged = (b == before);
+    return text;
+}
+
+bool terms_match_evaluate(int games, int plies) {
+    std::mt19937 rng(4242);
+    for (int g = 0; g < games; ++g) {
+        Board b;
+        b.set_fen(START_FEN);
+        for (int ply = 0; ply < plies; ++ply) {
+            EvalTerms terms = evaluate_terms(b);
+            if (terms.total() != evaluate(b)) return false;
+            Board mirrored;
+            mirrored.set_fen(mirror_fen(b.to_fen()));
+            EvalTerms other = evaluate_terms(mirrored);
+            if (terms.material != other.material || terms.placement != other.placement ||
+                terms.king != other.king)
+                return false;
+            MoveList list;
+            generate_legal(b, list);
+            if (list.count == 0) break;
+            b.make_move(list.moves[rng() % static_cast<unsigned>(list.count)]);
+        }
+    }
+    return true;
+}
+
+bool every_line_has_prefix(const std::string& output, const std::string& prefix) {
+    std::istringstream in(output);
+    int seen = 0;
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("info string explain ", 0) == 0) {
+            ++seen;
+        } else if (line.rfind(prefix, 0) == 0) {
+            return false;
+        }
+    }
+    return seen > 0;
+}
+
+std::vector<int> listed_alternative_scores(const std::string& text) {
+    std::vector<int> scores;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("  ", 0) != 0) continue;
+        std::size_t at = line.find("): ");
+        if (at == std::string::npos) continue;
+        std::size_t start = at + 3;
+        if (start >= line.size() || (line[start] != '+' && line[start] != '-')) continue;
+        double pawns = std::stod(line.substr(start));
+        scores.push_back(static_cast<int>(pawns * 100 + (pawns < 0 ? -0.5 : 0.5)));
+    }
+    return scores;
 }
 
 const char* KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -1138,6 +1204,115 @@ int main() {
         SearchResult with_tt = fixed_depth_search(MIDDLEGAME, 7, &tt, true);
         check(with_tt.found && has_uci(legal_for(MIDDLEGAME), with_tt.best.to_uci()),
               "null moves and the table together return a legal move");
+    }
+
+    {
+        check(terms_match_evaluate(20, 100), "the three evaluation terms always add up to evaluate");
+        check(evaluate_terms(Board()).total() == 0, "an empty board has no evaluation terms");
+        EvalTerms queen = evaluate_terms([] {
+            Board b;
+            b.set_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+            return b;
+        }());
+        check(queen.material == 900, "a lone queen is worth exactly 900 in the material term");
+        check(piece_value(KNIGHT) == 320 && piece_value(KING) == 0, "piece values are exposed");
+        check(placement_value(W_KNIGHT, sq("e4")) > placement_value(W_KNIGHT, sq("a1")),
+              "a centralised knight has a better placement value than a cornered one");
+        check(placement_value(B_KNIGHT, sq("e5")) == placement_value(W_KNIGHT, sq("e4")),
+              "placement values are the same for both colours");
+
+        bool unchanged = false;
+        std::string queen_win = explain_text("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1", 5, &unchanged);
+        check(contains(queen_win, "I chose d1d5") && contains(queen_win, "capturing a queen") &&
+                  contains(queen_win, "I win a queen") && contains(queen_win, "it wins material"),
+              "the explanation says the rook wins the queen");
+        check(unchanged, "explaining leaves the board unchanged");
+
+        std::string mate_text = explain_text("6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1", 4);
+        check(contains(mate_text, "I chose a1a8") && contains(mate_text, "gives checkmate") &&
+                  contains(mate_text, "mate in 1") && contains(mate_text, "it forces checkmate"),
+              "the explanation says the move gives checkmate");
+
+        std::string tempting = explain_text("4k3/8/4p3/3p4/8/8/8/3QK3 w - - 0 1", 5);
+        check(!contains(tempting, "I chose d1d5") && contains(tempting, "d1d5 (queen d1 to d5, capturing a pawn)") &&
+                  contains(tempting, "material ends") && contains(tempting, "I lose a queen"),
+              "the explanation shows why the tempting pawn capture is rejected");
+
+        std::string promotion = explain_text("8/P6k/8/8/8/8/6K1/8 w - - 0 1", 5);
+        check(contains(promotion, "promoting to a queen") && contains(promotion, "promotes the pawn to a queen"),
+              "the explanation mentions the promotion");
+
+        std::string lost = explain_text("8/8/1Q6/8/8/8/4K3/1k6 b - - 0 1", 6);
+        check(contains(lost, "mated in 3") && contains(lost, "holds out the longest") &&
+                  contains(lost, "no better defence"),
+              "the explanation says every move loses to the mate");
+
+        check(contains(explain_text("rnb1kbnr/pppp1ppp/8/4p3/5PPq/8/PPPPP2P/RNBQKBNR w KQkq - 1 3", 3),
+                       "no legal move"),
+              "the explanation of a checkmated position says there is no legal move");
+        check(contains(explain_text("7k/1R6/8/8/8/8/8/R6K b - - 0 1", 4), "only legal move is h8g8"),
+              "the explanation of a forced move says it was the only legal move");
+
+        std::vector<int> listed = listed_alternative_scores(explain_text(KIWIPETE, 5));
+        check(listed.size() >= 2 && listed[0] >= listed[1], "the best alternatives are listed first");
+        bool top_is_best = !listed.empty();
+        for (int value : listed) {
+            if (value > listed[0]) top_is_best = false;
+        }
+        check(top_is_best, "no listed alternative beats the first one");
+
+        check(contains(explain_text("7k/8/8/8/8/8/1R6/R6K w - - 0 1", 5), "scores mate in 2 there"),
+              "the recheck reports the same mate distance as the search");
+
+        {
+            Board trade;
+            trade.set_fen("4k3/8/4p3/3p4/4P3/8/8/4K3 w - - 0 1");
+            SearchResult manual;
+            manual.found = true;
+            manual.best = find_move(legal_for("4k3/8/4p3/3p4/4P3/8/8/4K3 w - - 0 1"), "e4d5");
+            manual.depth = 3;
+            std::string text;
+            for (const std::string& line : explain_search(trade, {}, manual, nullptr, 3)) text += line + "\n";
+            std::size_t stored = text.find("No longer line was stored");
+            std::string stored_line = stored == std::string::npos ? "" : text.substr(stored, text.find('\n', stored) - stored);
+            check(contains(stored_line, "I win a pawn") && contains(stored_line, "I lose a pawn"),
+                  "captures that follow the last stored move are counted in the material result");
+        }
+
+        check(explain_text(MIDDLEGAME, 4) == explain_text(MIDDLEGAME, 4), "the explanation is deterministic");
+        std::string middle = explain_text(MIDDLEGAME, 5);
+        check(contains(middle, "Main reason:") && contains(middle, "Line I expect:") &&
+                  contains(middle, "Why not the others?"),
+              "an ordinary position gets every section of the explanation");
+
+        std::string via_uci = run_uci("position startpos\ngo depth 4\nexplain\n");
+        check(contains(via_uci, "info string explain I chose " + bestmove_of(via_uci)) &&
+                  every_line_has_prefix(via_uci, "I "),
+              "the explain command prints info string lines about the chosen move");
+        check(contains(run_uci("explain\n"), "info string explain no search has been run yet"),
+              "explain before any search says so");
+        check(contains(run_uci("position startpos\ngo depth 3\nucinewgame\nexplain\n"),
+                       "no search has been run yet"),
+              "ucinewgame forgets the last search");
+        check(contains(run_uci("position startpos\ngo depth 3\nexplain depth 1\n"),
+                       "info string invalid explain command"),
+              "an explain depth below 2 is rejected");
+        check(contains(run_uci("position startpos\ngo depth 3\nexplain depth 3\n"), "at depth 3"),
+              "explain depth sets the recheck depth");
+
+        std::string options_text = run_uci("uci\n");
+        check(contains(options_text, "option name Explain type check default false"),
+              "uci lists the Explain option");
+        std::string quiet = run_uci("position startpos\ngo depth 4\n");
+        check(!contains(quiet, "explain"), "nothing is explained unless asked");
+        std::string automatic = run_uci("setoption name Explain value true\nposition startpos\ngo depth 4\n");
+        check(contains(automatic, "info string explain I chose") &&
+                  automatic.find("info string explain") < automatic.find("bestmove") &&
+                  bestmove_of(automatic) == bestmove_of(quiet),
+              "with Explain on the reasons come before bestmove and the move is unchanged");
+        check(contains(run_uci("setoption name Explain value maybe\n"), "info string invalid Explain value"),
+              "a bad Explain value is rejected");
+        check(run_uci("setoption name Explain value false\n").empty(), "Explain can be switched off silently");
     }
 
     long long elapsed = 0;
