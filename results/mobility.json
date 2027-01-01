@@ -1,0 +1,16 @@
+{
+  "a": "Mobility",
+  "b": "LMR",
+  "wins": 107,
+  "draws": 39,
+  "losses": 54,
+  "score": 0.6325,
+  "elo": 94.32127457105666,
+  "elo_low": 51.161524846416704,
+  "elo_high": 140.54085561264117,
+  "time_control": "10+0.1",
+  "a_options": {},
+  "b_options": {},
+  "b_elo": null,
+  "failures": []
+}
