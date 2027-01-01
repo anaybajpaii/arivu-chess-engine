@@ -29,6 +29,8 @@ struct SearchResult {
 
 class TranspositionTable;
 
+int static_exchange_eval(const Board& board, Move move);
+
 SearchResult search(Board& board, const SearchLimits& limits, std::ostream* info,
                     const std::vector<std::uint64_t>& history = {},
                     TranspositionTable* tt = nullptr);

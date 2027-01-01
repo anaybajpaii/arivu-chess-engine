@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "eval.h"
+#include "attacks.h"
 #include "movegen.h"
 #include "tt.h"
 
@@ -50,6 +51,100 @@ bool has_non_pawn_material(const Board& b, Color side) {
     Bitboard pieces = b.pieces[make_piece(side, KNIGHT)] | b.pieces[make_piece(side, BISHOP)] |
                       b.pieces[make_piece(side, ROOK)] | b.pieces[make_piece(side, QUEEN)];
     return pieces != 0;
+}
+
+
+Bitboard see_attackers_to(const std::array<Bitboard, PIECE_COUNT>& pieces,
+                          Bitboard occupied, Square target) {
+    Bitboard attackers = 0;
+    attackers |= PAWN_ATTACKS[BLACK][target] & pieces[W_PAWN];
+    attackers |= PAWN_ATTACKS[WHITE][target] & pieces[B_PAWN];
+    attackers |= KNIGHT_ATTACKS[target] & (pieces[W_KNIGHT] | pieces[B_KNIGHT]);
+    attackers |= KING_ATTACKS[target] & (pieces[W_KING] | pieces[B_KING]);
+    Bitboard diagonal = pieces[W_BISHOP] | pieces[B_BISHOP] |
+                        pieces[W_QUEEN] | pieces[B_QUEEN];
+    Bitboard straight = pieces[W_ROOK] | pieces[B_ROOK] |
+                        pieces[W_QUEEN] | pieces[B_QUEEN];
+    attackers |= bishop_attacks(target, occupied) & diagonal;
+    attackers |= rook_attacks(target, occupied) & straight;
+    return attackers;
+}
+
+int static_exchange_eval_impl(const Board& board, Move move) {
+    if (!move.is_capture()) return 0;
+    Piece moving = board.mailbox[move.from()];
+    if (moving == NO_PIECE) return 0;
+
+    Color us = board.side_to_move;
+    Color side = us == WHITE ? BLACK : WHITE;
+    PieceType victim_type = move.flags() == EP_CAPTURE
+                                ? PAWN
+                                : type_of(board.mailbox[move.to()]);
+    if (move.flags() != EP_CAPTURE && board.mailbox[move.to()] == NO_PIECE) return 0;
+
+    std::array<Bitboard, PIECE_COUNT> pieces = board.pieces;
+    Bitboard occupied = board.occupied;
+    Square captured_square = move.flags() == EP_CAPTURE
+                                 ? move.to() + (us == WHITE ? -8 : 8)
+                                 : move.to();
+    pieces[make_piece(us, type_of(moving))] &= ~square_bb(move.from());
+    occupied &= ~square_bb(move.from());
+    pieces[make_piece(side, victim_type)] &= ~square_bb(captured_square);
+    occupied &= ~square_bb(captured_square);
+
+    PieceType occupant_type = move.is_promotion() ? move.promotion_type() : type_of(moving);
+    pieces[make_piece(us, occupant_type)] |= square_bb(move.to());
+    occupied |= square_bb(move.to());
+
+    int gain[32]{};
+    gain[0] = piece_value(victim_type);
+    if (move.is_promotion()) gain[0] += piece_value(occupant_type) - piece_value(PAWN);
+
+    int depth = 0;
+    while (depth < 30) {
+        Bitboard attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, PAWN)];
+        PieceType attacker_type = PAWN;
+        if (!attackers) {
+            attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, KNIGHT)];
+            attacker_type = KNIGHT;
+        }
+        if (!attackers) {
+            attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, BISHOP)];
+            attacker_type = BISHOP;
+        }
+        if (!attackers) {
+            attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, ROOK)];
+            attacker_type = ROOK;
+        }
+        if (!attackers) {
+            attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, QUEEN)];
+            attacker_type = QUEEN;
+        }
+        if (!attackers) {
+            attackers = see_attackers_to(pieces, occupied, move.to()) & pieces[make_piece(side, KING)];
+            attacker_type = KING;
+        }
+        if (!attackers) break;
+
+        Square from = lsb(attackers);
+        ++depth;
+        gain[depth] = piece_value(occupant_type) - gain[depth - 1];
+        pieces[make_piece(us, occupant_type)] &= ~square_bb(move.to());
+        pieces[make_piece(side, attacker_type)] &= ~square_bb(from);
+        occupied &= ~square_bb(from);
+        pieces[make_piece(side, attacker_type)] |= square_bb(move.to());
+        occupant_type = attacker_type;
+        Color old_us = us;
+        us = side;
+        side = old_us;
+        if (std::max(-gain[depth - 1], gain[depth]) < 0) break;
+    }
+
+    while (depth > 0) {
+        gain[depth - 1] = -std::max(-gain[depth - 1], gain[depth]);
+        --depth;
+    }
+    return gain[0];
 }
 
 int order_score(const Board& b, Move m) {
@@ -170,6 +265,7 @@ int Searcher::quiescence(int alpha, int beta, int ply) {
         pick_best(list, scores, i);
         Move m = list.moves[i];
         if (!checked && !is_noisy(m)) break;
+        if (!checked && m.is_capture() && !m.is_promotion() && static_exchange_eval_impl(board_, m) < 0) continue;
 
         Undo u = board_.make_move(m);
         if (in_check(board_, us)) {
@@ -396,6 +492,10 @@ SearchResult Searcher::run(std::ostream* info) {
     return result;
 }
 
+}
+
+int static_exchange_eval(const Board& board, Move move) {
+    return static_exchange_eval_impl(board, move);
 }
 
 SearchResult search(Board& board, const SearchLimits& limits, std::ostream* info,

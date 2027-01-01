@@ -1217,6 +1217,32 @@ int main() {
     }
 
     {
+        Board winning;
+        check(winning.set_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1"),
+              "SEE winning-capture FEN parses");
+        MoveList winning_moves;
+        generate_legal(winning, winning_moves);
+        check(static_exchange_eval(winning, find_move(winning_moves, "d1d5")) > 0,
+              "SEE recognises an undefended queen capture as winning");
+
+        Board losing;
+        check(losing.set_fen("4k3/8/4p3/3p4/8/8/8/3QK3 w - - 0 1"),
+              "SEE defended-capture FEN parses");
+        MoveList losing_moves;
+        generate_legal(losing, losing_moves);
+        check(static_exchange_eval(losing, find_move(losing_moves, "d1d5")) < 0,
+              "SEE recognises a queen capture that loses to a pawn recapture");
+
+        Board en_passant;
+        check(en_passant.set_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"),
+              "SEE en-passant FEN parses");
+        MoveList ep_moves;
+        generate_legal(en_passant, ep_moves);
+        check(static_exchange_eval(en_passant, find_move(ep_moves, "e5d6")) == 100,
+              "SEE values an uncontested en-passant capture as a pawn");
+    }
+
+    {
         check(terms_match_evaluate(20, 100), "the three evaluation terms always add up to evaluate");
         check(evaluate_terms(Board()).total() == 0, "an empty board has no evaluation terms");
         EvalTerms queen = evaluate_terms([] {
