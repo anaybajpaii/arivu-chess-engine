@@ -16,6 +16,7 @@ struct SearchLimits {
     long long soft_ms = 0;
     long long hard_ms = 0;
     bool null_move = true;
+    bool late_move_reductions = true;
 };
 
 struct SearchResult {
@@ -31,3 +32,4 @@ class TranspositionTable;
 SearchResult search(Board& board, const SearchLimits& limits, std::ostream* info,
                     const std::vector<std::uint64_t>& history = {},
                     TranspositionTable* tt = nullptr);
+                    

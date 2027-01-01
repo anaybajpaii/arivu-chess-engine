@@ -1,0 +1,16 @@
+{
+  "a": "LMR",
+  "b": "Base",
+  "wins": 96,
+  "draws": 53,
+  "losses": 51,
+  "score": 0.6125,
+  "elo": 79.53375447769643,
+  "elo_low": 38.49497791534506,
+  "elo_high": 122.88832663198426,
+  "time_control": "10+0.1",
+  "a_options": {},
+  "b_options": {},
+  "b_elo": null,
+  "failures": []
+}

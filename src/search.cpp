@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <ostream>
 #include <string>
@@ -28,6 +29,10 @@ constexpr int HISTORY_LIMIT = 8000;
 constexpr int HISTORY_BONUS_CAP = 1600;
 constexpr int NULL_MOVE_MIN_DEPTH = 3;
 constexpr int NULL_MOVE_DEEP_DEPTH = 6;
+constexpr int LMR_MIN_DEPTH = 3;
+constexpr int LMR_MIN_MOVE_INDEX = 3;
+constexpr double LMR_BASE = 0.75;
+constexpr double LMR_DIVISOR = 2.25;
 
 using ScoreList = std::array<int, 256>;
 
@@ -71,6 +76,11 @@ void pick_best(MoveList& list, ScoreList& scores, int from) {
         std::swap(list.moves[from], list.moves[best]);
         std::swap(scores[from], scores[best]);
     }
+}
+
+int late_move_reduction(int depth, int move_index) {
+    double reduction = LMR_BASE + std::log(depth) * std::log(move_index + 1) / LMR_DIVISOR;
+    return std::clamp(static_cast<int>(reduction), 1, depth - 2);
 }
 
 class PathGuard {
@@ -279,8 +289,21 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply, bool allow_null) 
     for (int i = 0; i < list.count; ++i) {
         pick_best(list, scores, i);
         Move m = list.moves[i];
+        bool candidate = limits_.late_move_reductions && limits_.hard_ms > 0 && best > -MATE_THRESHOLD &&
+                         depth >= LMR_MIN_DEPTH && i >= LMR_MIN_MOVE_INDEX && !checked &&
+                         !is_noisy(m) && !(m == killers_[ply][0]) && !(m == killers_[ply][1]);
         Undo u = board_.make_move(m);
-        int score = -negamax(depth - 1, -beta, -alpha, ply + 1, true);
+        int reduction = 0;
+        if (candidate && !in_check(board_, board_.side_to_move)) {
+            reduction = late_move_reduction(depth, i);
+        }
+        int score = 0;
+        if (reduction > 0) {
+            score = -negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true);
+        }
+        if (reduction == 0 || score > alpha) {
+            score = -negamax(depth - 1, -beta, -alpha, ply + 1, true);
+        }
         board_.unmake_move(m, u);
         if (stopped_) return 0;
 
@@ -373,7 +396,7 @@ SearchResult Searcher::run(std::ostream* info) {
     return result;
 }
 
-}  // namespace
+}
 
 SearchResult search(Board& board, const SearchLimits& limits, std::ostream* info,
                     const std::vector<std::uint64_t>& history, TranspositionTable* tt) {
