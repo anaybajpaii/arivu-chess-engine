@@ -756,6 +756,16 @@ int main() {
           "in the endgame the king prefers the centre");
     check(eval_of("rnbqkbnr/pppppppp/8/8/8/4K3/PPPPPPPP/RNBQ1BNR w - - 0 1") < 0,
           "in the middlegame a king that walks out is penalised");
+    {
+        Board shielded;
+        Board exposed;
+        check(shielded.set_fen("r3k3/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"),
+              "king safety shielded test FEN parses");
+        check(exposed.set_fen("r3k3/5ppp/8/8/8/8/5P1P/R5K1 w - - 0 1"),
+              "king safety exposed test FEN parses");
+        check(evaluate_terms(shielded).king > evaluate_terms(exposed).king,
+              "pawn shield improves king safety evaluation");
+    }
 
     check(bestmove_of(run_uci("position fen 6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1\ngo depth 2\n")) == "a1a8",
           "go plays mate in one");

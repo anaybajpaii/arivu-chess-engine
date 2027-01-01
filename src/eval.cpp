@@ -104,6 +104,77 @@ Bitboard piece_attacks(PieceType pt, Square s, Bitboard occupied) {
     }
 }
 
+constexpr int PAWN_SHIELD_BONUS = 10;
+constexpr int MISSING_SHIELD_PENALTY = 8;
+constexpr int OPEN_FILE_PENALTY = 10;
+constexpr int SEMI_OPEN_FILE_PENALTY = 5;
+constexpr int MAX_KING_ATTACK_PENALTY = 90;
+
+int king_safety_value(const Board& b, Color color) {
+    Bitboard king_bb = b.pieces[make_piece(color, KING)];
+    if (!king_bb) return 0;
+
+    const Square king = lsb(king_bb);
+    const int king_file = file_of(king);
+    const int king_rank = rank_of(king);
+    const Color enemy = color == WHITE ? BLACK : WHITE;
+    const int forward = color == WHITE ? 1 : -1;
+    const Bitboard own_pawns = b.pieces[make_piece(color, PAWN)];
+    const Bitboard enemy_pawns = b.pieces[make_piece(enemy, PAWN)];
+    int score = 0;
+
+    // Reward a nearby pawn shield; penalise missing pawns in front of the king.
+    for (int df = -1; df <= 1; ++df) {
+        const int file = king_file + df;
+        const int shield_rank = king_rank + forward;
+        if (file < 0 || file >= 8 || shield_rank < 0 || shield_rank >= 8) continue;
+        const Square shield = make_square(file, shield_rank);
+        score += (own_pawns & square_bb(shield)) ? PAWN_SHIELD_BONUS
+                                                  : -MISSING_SHIELD_PENALTY;
+    }
+
+    // Open and semi-open files adjacent to the king are potential entry lanes.
+    for (int df = -1; df <= 1; ++df) {
+        const int file = king_file + df;
+        if (file < 0 || file >= 8) continue;
+        const Bitboard file_mask = FILE_A_SQUARES << file;
+        const bool own_pawn = (own_pawns & file_mask) != 0;
+        const bool enemy_pawn = (enemy_pawns & file_mask) != 0;
+        if (!own_pawn) score -= enemy_pawn ? SEMI_OPEN_FILE_PENALTY
+                                           : OPEN_FILE_PENALTY;
+    }
+
+    // Count enemy attacks on the king square and its immediate neighbourhood.
+    const Bitboard king_zone = KING_ATTACKS[king] | square_bb(king);
+    int attackers = 0;
+    int attack_units = 0;
+    constexpr int weights[PIECE_TYPE_NB] = {1, 2, 2, 3, 5, 0};
+
+    for (int pt = PAWN; pt <= QUEEN; ++pt) {
+        Bitboard pieces = b.pieces[make_piece(enemy, static_cast<PieceType>(pt))];
+        while (pieces) {
+            const Square from = pop_lsb(pieces);
+            Bitboard attacks = 0;
+            if (pt == PAWN) {
+                attacks = PAWN_ATTACKS[enemy][from];
+            } else {
+                attacks = piece_attacks(static_cast<PieceType>(pt), from, b.occupied);
+            }
+            const int hits = popcount(attacks & king_zone);
+            if (hits > 0) {
+                ++attackers;
+                attack_units += weights[pt] + std::min(hits - 1, 2);
+            }
+        }
+    }
+
+    if (attackers >= 2) {
+        const int danger = attack_units * attack_units;
+        score -= std::min(danger, MAX_KING_ATTACK_PENALTY);
+    }
+    return score;
+}
+
 }
 
 EvalTerms evaluate_terms(const Board& b) {
@@ -168,7 +239,7 @@ EvalTerms evaluate_terms(const Board& b) {
         if (king) {
             Square s = lsb(king);
             Square relative = (color == WHITE) ? s : (s ^ 56);
-            king_mg[c] = TABLES.king_middlegame[relative];
+            king_mg[c] = TABLES.king_middlegame[relative] + king_safety_value(b, color);
             king_eg[c] = TABLES.king_endgame[relative];
         }
     }
