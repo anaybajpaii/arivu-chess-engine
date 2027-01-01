@@ -394,11 +394,18 @@ int Searcher::negamax(int depth, int alpha, int beta, int ply, bool allow_null) 
             reduction = late_move_reduction(depth, i);
         }
         int score = 0;
-        if (reduction > 0) {
-            score = -negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true);
-        }
-        if (reduction == 0 || score > alpha) {
+        if (i == 0) {
             score = -negamax(depth - 1, -beta, -alpha, ply + 1, true);
+        } else {
+            if (reduction > 0) {
+                score = -negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true);
+            }
+            if (reduction == 0 || score > alpha) {
+                score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1, true);
+            }
+            if (score > alpha && score < beta) {
+                score = -negamax(depth - 1, -beta, -alpha, ply + 1, true);
+            }
         }
         board_.unmake_move(m, u);
         if (stopped_) return 0;
@@ -458,7 +465,15 @@ SearchResult Searcher::run(std::ostream* info) {
             pick_best(root, root_scores, i);
             Move m = root.moves[i];
             Undo u = board_.make_move(m);
-            int score = -negamax(depth - 1, -INF_SCORE, -alpha, 1, true);
+            int score;
+            if (i == 0) {
+                score = -negamax(depth - 1, -INF_SCORE, -alpha, 1, true);
+            } else {
+                score = -negamax(depth - 1, -alpha - 1, -alpha, 1, true);
+                if (score > alpha) {
+                    score = -negamax(depth - 1, -INF_SCORE, -alpha, 1, true);
+                }
+            }
             board_.unmake_move(m, u);
             if (stopped_) break;
 
