@@ -1,0 +1,16 @@
+{
+  "a": "Pawns",
+  "b": "Mobility",
+  "wins": 194,
+  "draws": 97,
+  "losses": 109,
+  "score": 0.60625,
+  "elo": 74.97247392506522,
+  "elo_low": 45.348596906693054,
+  "elo_high": 105.71311463296152,
+  "time_control": "10+0.1",
+  "a_options": {},
+  "b_options": {},
+  "b_elo": null,
+  "failures": []
+}

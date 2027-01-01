@@ -14,6 +14,12 @@ constexpr std::array<int, PIECE_TYPE_NB> MOBILITY_MIDDLEGAME = {0, 4, 5, 2, 1, 0
 constexpr std::array<int, PIECE_TYPE_NB> MOBILITY_ENDGAME = {0, 4, 5, 4, 2, 0};
 constexpr int BISHOP_PAIR_MIDDLEGAME = 30;
 constexpr int BISHOP_PAIR_ENDGAME = 50;
+constexpr std::array<int, 8> PASSED_MIDDLEGAME = {0, 5, 5, 10, 20, 40, 70, 0};
+constexpr std::array<int, 8> PASSED_ENDGAME = {0, 10, 15, 30, 50, 80, 130, 0};
+constexpr int DOUBLED_MIDDLEGAME = 10;
+constexpr int DOUBLED_ENDGAME = 20;
+constexpr int ISOLATED_MIDDLEGAME = 12;
+constexpr int ISOLATED_ENDGAME = 12;
 constexpr Bitboard FILE_A_SQUARES = 0x0101010101010101ULL;
 constexpr Bitboard FILE_H_SQUARES = 0x8080808080808080ULL;
 constexpr int MAX_PHASE = 6400;
@@ -50,6 +56,9 @@ struct Tables {
     std::array<std::array<int, 64>, PIECE_TYPE_NB> piece{};
     std::array<int, 64> king_middlegame{};
     std::array<int, 64> king_endgame{};
+    std::array<std::array<Bitboard, 64>, COLOR_NB> ahead{};
+    std::array<std::array<Bitboard, 64>, COLOR_NB> passed{};
+    std::array<Bitboard, 8> neighbours{};
 };
 
 const Tables TABLES = [] {
@@ -60,6 +69,20 @@ const Tables TABLES = [] {
         }
         t.king_middlegame[s] = king_middlegame_value(s);
         t.king_endgame[s] = king_endgame_value(s);
+    }
+    for (int file = 0; file < 8; ++file) {
+        if (file > 0) t.neighbours[file] |= FILE_A_SQUARES << (file - 1);
+        if (file < 7) t.neighbours[file] |= FILE_A_SQUARES << (file + 1);
+    }
+    for (Square s = 0; s < 64; ++s) {
+        for (Square target = 0; target < 64; ++target) {
+            int files_apart = file_of(target) - file_of(s);
+            if (files_apart < -1 || files_apart > 1) continue;
+            Color color = rank_of(target) > rank_of(s) ? WHITE : BLACK;
+            if (rank_of(target) == rank_of(s)) continue;
+            t.passed[color][s] |= square_bb(target);
+            if (files_apart == 0) t.ahead[color][s] |= square_bb(target);
+        }
     }
     return t;
 }();
@@ -112,6 +135,27 @@ EvalTerms evaluate_terms(const Board& b) {
                     activity_mg[c] += MOBILITY_MIDDLEGAME[pt] * moves;
                     activity_eg[c] += MOBILITY_ENDGAME[pt] * moves;
                 }
+            }
+        }
+
+        Bitboard own_pawns = b.pieces[make_piece(color, PAWN)];
+        Bitboard enemy_pawns = b.pieces[make_piece(enemy, PAWN)];
+        Bitboard remaining = own_pawns;
+        while (remaining) {
+            Square s = pop_lsb(remaining);
+            int relative_rank = color == WHITE ? rank_of(s) : 7 - rank_of(s);
+            bool blocked_by_own = (own_pawns & TABLES.ahead[c][s]) != 0;
+            if (!blocked_by_own && !(enemy_pawns & TABLES.passed[c][s])) {
+                activity_mg[c] += PASSED_MIDDLEGAME[relative_rank];
+                activity_eg[c] += PASSED_ENDGAME[relative_rank];
+            }
+            if (blocked_by_own) {
+                activity_mg[c] -= DOUBLED_MIDDLEGAME;
+                activity_eg[c] -= DOUBLED_ENDGAME;
+            }
+            if (!(own_pawns & TABLES.neighbours[file_of(s)])) {
+                activity_mg[c] -= ISOLATED_MIDDLEGAME;
+                activity_eg[c] -= ISOLATED_ENDGAME;
             }
         }
 
