@@ -133,11 +133,7 @@ LOG.md      running log of what was tried, what failed and what was learned
 
 - Measured strength: a rated Lichess run and a documented self-play comparison
 - A one-page technical writeup with results and plots
-
-## Credits
-
-Engine and code written by Anay Bajpai (anaybajpaii). Claude (Anthropic) wrote the tests in working sessions in which I set the design, reviewed each change and ran every measurement.
-
+  
 ## License
 
 MIT. See [LICENSE](LICENSE).
